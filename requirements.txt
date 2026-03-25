@@ -1,0 +1,6 @@
+torch
+gymnasium
+ale-py
+matplotlib
+numpy
+pandas
