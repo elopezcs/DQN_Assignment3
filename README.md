@@ -1,87 +1,83 @@
-# RL Assignment 3: DQN on Pong
+# Deep Q-Network for Atari Pong
 
-This package contains a submission-ready implementation for the Pong DQN assignment.
+## Overview
 
-## Files
+This project implements a Deep Q-Network (DQN) agent to play Atari Pong
+using raw pixel inputs. The agent learns to control the paddle and win
+against the built-in opponent through reinforcement learning.
 
-- `dqn_pong_common.py` - shared DQN, replay buffer, preprocessing integration, training loop, evaluation
-- `dqn_pong_demo.py` - faster demo configuration
-- `dqn_pong_full.py` - longer training configuration for stronger performance
-- `run_experiments.py` - required assignment experiments
-- `plot_results.py` - generates plots from CSV logs
-- `assignment3_utils.py` - provided utility file from the assignment
+## Key Features
 
-## Expected input shape
+-   CNN-based DQN architecture
+-   Experience replay buffer
+-   Target network stabilization
+-   Epsilon-greedy exploration
+-   Frame preprocessing and stacking (4 frames)
 
-The implementation uses 4 stacked grayscale frames with shape:
+## Environment
 
-`(4, 84, 80)`
+-   ALE/Pong-v5 (configured to replicate PongDeterministic-v4)
+-   Frame skip: 4
+-   Deterministic setup
 
-This matches the assignment note that when cropping is used, the per-frame shape becomes `84 x 80`.
+## Installation
 
-## Install
-
-Create a virtual environment, then install the required packages:
-
-```bash
+``` bash
 pip install -r requirements.txt
 ```
 
-This will install PyTorch, Gymnasium, ALE, matplotlib, numpy, and pandas.
+## Usage
 
-If Atari ROM support is missing in your local setup, install the accepted ROM package or follow ALE/Gymnasium instructions for the version you have installed.
+### Run demo
 
-## Quick test run
-
-```bash
+``` bash
 python dqn_pong_demo.py
 ```
 
-## Full training run
+### Full training
 
-```bash
+``` bash
 python dqn_pong_full.py
 ```
 
-## Run assignment experiments
+### Run experiments
 
-Batch size experiment:
-
-```bash
-python run_experiments.py --experiment batch_size
-```
-
-Target update experiment:
-
-```bash
-python run_experiments.py --experiment target_update
-```
-
-Run both:
-
-```bash
+``` bash
 python run_experiments.py --experiment all
 ```
 
-## Outputs
+### Generate plots
 
-Each run saves:
+``` bash
+python plot_results.py --runs label=path_to_csv
+```
 
-- `*_training_log.csv`
-- `*_eval_log.csv`
-- `*_best.pt`
-- `*_final.pt`
-- `config.txt`
+## Results
 
-The plots script generates:
+-   Final training reward: \~16--18
+-   Evaluation reward: 20 (perfect score)
+-   Agent consistently wins
 
-- `score_per_episode.png`
-- `avg_reward_last_5.png`
+## Experiments
 
-## Notes
+-   Batch size: 8 vs 16 → batch 16 performs better
+-   Target update: 10 vs 3 → update every 3 episodes performs better
 
-- Batch size defaults to `8`
-- Target network update defaults to every `10` episodes
-- Gamma defaults to `0.95`
-- Epsilon follows the assignment rule: start `1.0`, decay by `0.995`, minimum `0.05`
-- Reward is passed through `transform_reward(...)` from the provided helper
+## Project Structure
+
+    dqn_pong_common.py
+    dqn_pong_demo.py
+    dqn_pong_full.py
+    run_experiments.py
+    plot_results.py
+    assignment3_utils.py
+
+## Conclusion
+
+The DQN agent successfully learns to play Pong and achieves near-optimal
+performance. Hyperparameter tuning significantly impacts learning
+efficiency.
+
+## Author
+
+Edwin López
