@@ -5,7 +5,6 @@ import csv
 import math
 import os
 import random
-import time
 from collections import deque, namedtuple
 from dataclasses import dataclass, asdict
 from pathlib import Path
@@ -28,27 +27,38 @@ Transition = namedtuple("Transition", ["state", "action", "reward", "next_state"
 
 @dataclass
 class TrainConfig:
+    # Keep the assignment environment id as the requested target.
+    # If it is unavailable in the installed Gymnasium/ALE version,
+    # make_env() will fall back to an equivalent ALE configuration.
     env_id: str = "PongDeterministic-v4"
+
     seed: int = 42
     gamma: float = 0.95
     batch_size: int = 8
     learning_rate: float = 1e-4
-    replay_capacity: int = 50_000
-    min_replay_size: int = 2_000
+
+    replay_capacity: int = 100_000
+    min_replay_size: int = 5_000
+
     target_update_episodes: int = 10
+
     epsilon_start: float = 1.0
     epsilon_decay: float = 0.995
     epsilon_min: float = 0.05
-    num_episodes: int = 300
+
+    num_episodes: int = 1_500
     max_steps_per_episode: int = 10_000
     train_frequency: int = 4
+
     frame_stack: int = 4
     image_height: int = 84
     image_width: int = 80
     hidden_dim: int = 512
+
     save_dir: str = "outputs/default"
     run_name: str = "dqn_pong"
     save_model: bool = True
+
     device: str = "cuda" if torch.cuda.is_available() else "cpu"
     render: bool = False
     eval_episodes: int = 5
@@ -84,6 +94,7 @@ class DQNCNN(nn.Module):
     def __init__(self, input_shape: Tuple[int, int, int], num_actions: int, hidden_dim: int = 512) -> None:
         super().__init__()
         channels, height, width = input_shape
+
         self.features = nn.Sequential(
             nn.Conv2d(channels, 32, kernel_size=8, stride=4),
             nn.ReLU(),
@@ -92,9 +103,11 @@ class DQNCNN(nn.Module):
             nn.Conv2d(64, 64, kernel_size=3, stride=1),
             nn.ReLU(),
         )
+
         with torch.no_grad():
             dummy = torch.zeros(1, channels, height, width)
             flat_dim = self.features(dummy).view(1, -1).size(1)
+
         self.head = nn.Sequential(
             nn.Linear(flat_dim, hidden_dim),
             nn.ReLU(),
@@ -112,16 +125,19 @@ class DQNAgent:
         self.config = config
         self.device = torch.device(config.device)
         self.num_actions = num_actions
+
         self.online_net = DQNCNN(state_shape, num_actions, config.hidden_dim).to(self.device)
         self.target_net = DQNCNN(state_shape, num_actions, config.hidden_dim).to(self.device)
         self.target_net.load_state_dict(self.online_net.state_dict())
         self.target_net.eval()
+
         self.optimizer = optim.Adam(self.online_net.parameters(), lr=config.learning_rate)
         self.loss_fn = nn.MSELoss()
 
     def act(self, state: np.ndarray, epsilon: float) -> int:
         if random.random() < epsilon:
             return random.randrange(self.num_actions)
+
         state_tensor = torch.tensor(state, dtype=torch.float32, device=self.device).unsqueeze(0)
         with torch.no_grad():
             q_values = self.online_net(state_tensor)
@@ -129,6 +145,7 @@ class DQNAgent:
 
     def train_step(self, replay_buffer: ReplayBuffer, batch_size: int, gamma: float, grad_clip: float) -> float:
         batch = replay_buffer.sample(batch_size)
+
         states = torch.tensor(np.array(batch.state), dtype=torch.float32, device=self.device)
         actions = torch.tensor(batch.action, dtype=torch.long, device=self.device).unsqueeze(1)
         rewards = torch.tensor(batch.reward, dtype=torch.float32, device=self.device).unsqueeze(1)
@@ -136,15 +153,18 @@ class DQNAgent:
         dones = torch.tensor(batch.done, dtype=torch.float32, device=self.device).unsqueeze(1)
 
         current_q = self.online_net(states).gather(1, actions)
+
         with torch.no_grad():
             max_next_q = self.target_net(next_states).max(dim=1, keepdim=True)[0]
             target_q = rewards + gamma * max_next_q * (1.0 - dones)
 
         loss = self.loss_fn(current_q, target_q)
+
         self.optimizer.zero_grad()
         loss.backward()
         nn.utils.clip_grad_norm_(self.online_net.parameters(), grad_clip)
         self.optimizer.step()
+
         return float(loss.item())
 
     def update_target_network(self) -> None:
@@ -164,8 +184,13 @@ def set_global_seed(seed: int) -> None:
     random.seed(seed)
     np.random.seed(seed)
     torch.manual_seed(seed)
+
     if torch.cuda.is_available():
         torch.cuda.manual_seed_all(seed)
+
+    # Deterministic mode is helpful for coursework reproducibility.
+    torch.backends.cudnn.deterministic = True
+    torch.backends.cudnn.benchmark = False
 
 
 class FrameProcessor:
@@ -198,11 +223,30 @@ class FrameStackState:
         return np.stack(list(self.frames), axis=0).astype(np.float32)
 
 
-
 def make_env(config: TrainConfig):
+    """
+    Assignment target: PongDeterministic-v4
+
+    Compatibility behavior:
+    - First try the exact legacy id.
+    - If unavailable in the installed Gymnasium/ALE version, fall back to
+      ALE/Pong-v5 with settings that approximate the deterministic legacy setup.
+    """
     render_mode = "human" if config.render else None
-    env = gym.make(config.env_id, render_mode=render_mode, frameskip=1)
-    return env
+
+    if config.env_id == "PongDeterministic-v4":
+        try:
+            return gym.make("PongDeterministic-v4", render_mode=render_mode)
+        except Exception:
+            pass
+
+    return gym.make(
+        "ALE/Pong-v5",
+        render_mode=render_mode,
+        frameskip=4,
+        repeat_action_probability=0.0,
+        full_action_space=False,
+    )
 
 
 def get_action_meanings(env) -> List[str]:
@@ -212,8 +256,15 @@ def get_action_meanings(env) -> List[str]:
         return []
 
 
-def reset_env(env, frame_processor: FrameProcessor, state_stack: FrameStackState, seed: Optional[int], config: TrainConfig) -> Tuple[np.ndarray, Dict]:
+def reset_env(
+    env,
+    frame_processor: FrameProcessor,
+    state_stack: FrameStackState,
+    seed: Optional[int],
+    config: TrainConfig,
+) -> Tuple[np.ndarray, Dict]:
     obs, info = env.reset(seed=seed)
+
     if config.fire_reset:
         meanings = get_action_meanings(env)
         if "FIRE" in meanings:
@@ -221,31 +272,42 @@ def reset_env(env, frame_processor: FrameProcessor, state_stack: FrameStackState
             obs, _, terminated, truncated, info = env.step(fire_idx)
             if terminated or truncated:
                 obs, info = env.reset(seed=seed)
+
     first_frame = frame_processor(obs)
     state = state_stack.reset(first_frame)
     return state, info
 
 
 def epsilon_update(current_epsilon: float, decay: float, epsilon_min: float) -> float:
+    """Apply decay to epsilon, ensuring it does not go below the minimum."""
     if current_epsilon >= epsilon_min:
         return max(current_epsilon * decay, epsilon_min)
     return epsilon_min
 
 
 def warmup_replay_buffer(env, replay_buffer: ReplayBuffer, frame_processor: FrameProcessor, config: TrainConfig) -> None:
+    """Fill the replay buffer with random transitions until it reaches the minimum size."""
+    
+    print(f"Filling replay buffer to {config.min_replay_size} transitions...")
     state_stack = FrameStackState(config.frame_stack, config.image_shape)
     state, _ = reset_env(env, frame_processor, state_stack, seed=config.seed, config=config)
+
     while len(replay_buffer) < config.min_replay_size:
         action = env.action_space.sample()
         next_obs, reward, terminated, truncated, _ = env.step(action)
         done = terminated or truncated
+
         reward = float(transform_reward(reward))
         next_frame = frame_processor(next_obs)
         next_state = state_stack.append(next_frame)
+
         replay_buffer.append(state, action, reward, next_state, done)
         state = next_state
+
         if done:
             state, _ = reset_env(env, frame_processor, state_stack, seed=None, config=config)
+
+    print("Replay buffer warmup complete.")
 
 
 def save_config(config: TrainConfig, save_dir: Path) -> None:
@@ -259,6 +321,7 @@ def write_csv(rows: List[Dict], csv_path: Path) -> None:
     csv_path.parent.mkdir(parents=True, exist_ok=True)
     if not rows:
         return
+
     with open(csv_path, "w", newline="", encoding="utf-8") as f:
         writer = csv.DictWriter(f, fieldnames=list(rows[0].keys()))
         writer.writeheader()
@@ -266,7 +329,10 @@ def write_csv(rows: List[Dict], csv_path: Path) -> None:
 
 
 def train_dqn(config: TrainConfig) -> Dict[str, Path]:
+    """Train a DQN agent on the specified environment using the provided configuration."""
+
     set_global_seed(config.seed)
+
     save_dir = Path(config.save_dir)
     save_dir.mkdir(parents=True, exist_ok=True)
     save_config(config, save_dir)
@@ -278,9 +344,19 @@ def train_dqn(config: TrainConfig) -> Dict[str, Path]:
 
     num_actions = env.action_space.n
     agent = DQNAgent(config.state_shape, num_actions, config)
+
+    print(f"Using device: {agent.device}")
+    if agent.device.type == "cuda":
+        print(f"GPU: {torch.cuda.get_device_name(0)}")
+
+    print("\nNetwork architecture:\n")
+    print(agent.online_net)
+    print(f"\nNumber of actions: {num_actions}\n")
+
     epsilon = config.epsilon_start
     global_steps = 0
     rows: List[Dict] = []
+
     best_reward = -math.inf
     best_model_path = save_dir / f"{config.run_name}_best.pt"
     final_model_path = save_dir / f"{config.run_name}_final.pt"
@@ -288,6 +364,7 @@ def train_dqn(config: TrainConfig) -> Dict[str, Path]:
     for episode in range(1, config.num_episodes + 1):
         state_stack = FrameStackState(config.frame_stack, config.image_shape)
         state, _ = reset_env(env, frame_processor, state_stack, seed=None, config=config)
+
         episode_reward = 0.0
         episode_loss_values: List[float] = []
         episode_steps = 0
@@ -297,11 +374,13 @@ def train_dqn(config: TrainConfig) -> Dict[str, Path]:
             action = agent.act(state, epsilon)
             next_obs, reward, terminated, truncated, _ = env.step(action)
             done = terminated or truncated
+
             reward = float(transform_reward(reward))
             next_frame = frame_processor(next_obs)
             next_state = state_stack.append(next_frame)
 
             replay_buffer.append(state, action, reward, next_state, done)
+
             state = next_state
             episode_reward += reward
             global_steps += 1
@@ -315,6 +394,7 @@ def train_dqn(config: TrainConfig) -> Dict[str, Path]:
             agent.update_target_network()
 
         epsilon = epsilon_update(epsilon, config.epsilon_decay, config.epsilon_min)
+
         rolling_rewards = [r["episode_reward"] for r in rows[-4:]] + [episode_reward]
         avg_last_5 = float(np.mean(rolling_rewards))
         mean_loss = float(np.mean(episode_loss_values)) if episode_loss_values else 0.0
@@ -330,10 +410,14 @@ def train_dqn(config: TrainConfig) -> Dict[str, Path]:
             "replay_size": len(replay_buffer),
         }
         rows.append(row)
+
         print(
-            f"Episode {episode:4d}/{config.num_episodes} | steps={global_steps:7d} | "
-            f"score={episode_reward:6.1f} | avg_last_5={avg_last_5:6.2f} | "
-            f"eps={epsilon:0.3f} | loss={mean_loss:0.5f}"
+            f"Episode {episode:4d}/{config.num_episodes} | "
+            f"steps={global_steps:8d} | "
+            f"score={episode_reward:6.1f} | "
+            f"avg_last_5={avg_last_5:6.2f} | "
+            f"eps={epsilon:0.3f} | "
+            f"loss={mean_loss:0.5f}"
         )
 
         if config.save_model and episode_reward >= best_reward:
@@ -345,6 +429,7 @@ def train_dqn(config: TrainConfig) -> Dict[str, Path]:
 
     train_csv = save_dir / f"{config.run_name}_training_log.csv"
     write_csv(rows, train_csv)
+
     env.close()
 
     artifacts = {
@@ -357,27 +442,36 @@ def train_dqn(config: TrainConfig) -> Dict[str, Path]:
 
 
 def evaluate_agent(config: TrainConfig, model_path: str | Path, episodes: Optional[int] = None) -> Path:
+    """Evaluate a trained DQN agent and log the results to a CSV file."""
+    
     eval_episodes = episodes or config.eval_episodes
+
     env = make_env(config)
     frame_processor = FrameProcessor(config.image_shape)
+
     agent = DQNAgent(config.state_shape, env.action_space.n, config)
     agent.load(Path(model_path))
 
     rows: List[Dict] = []
     total_steps = 0
+
     for episode in range(1, eval_episodes + 1):
         state_stack = FrameStackState(config.frame_stack, config.image_shape)
         state, _ = reset_env(env, frame_processor, state_stack, seed=config.seed + episode, config=config)
+
         done = False
         episode_reward = 0.0
         episode_steps = 0
+
         while not done and episode_steps < config.max_steps_per_episode:
             action = agent.act(state, epsilon=0.0)
             next_obs, reward, terminated, truncated, _ = env.step(action)
             done = terminated or truncated
+
             reward = float(transform_reward(reward))
             next_frame = frame_processor(next_obs)
             state = state_stack.append(next_frame)
+
             episode_reward += reward
             episode_steps += 1
             total_steps += 1
@@ -390,18 +484,25 @@ def evaluate_agent(config: TrainConfig, model_path: str | Path, episodes: Option
                 "episode_reward": episode_reward,
             }
         )
-        print(f"[Eval] Episode {episode}/{eval_episodes} | score={episode_reward:.1f} | steps={episode_steps}")
+
+        print(
+            f"[Eval] Episode {episode}/{eval_episodes} | "
+            f"score={episode_reward:.1f} | "
+            f"steps={episode_steps}"
+        )
 
     env.close()
+
     eval_path = Path(config.save_dir) / f"{config.run_name}_eval_log.csv"
     write_csv(rows, eval_path)
     return eval_path
 
 
 def build_arg_parser(defaults: TrainConfig) -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="Train DQN on PongDeterministic-v4")
+    parser = argparse.ArgumentParser(description="Train DQN on Atari Pong with DQN")
     parser.add_argument("--save-dir", type=str, default=defaults.save_dir)
     parser.add_argument("--run-name", type=str, default=defaults.run_name)
+    parser.add_argument("--env-id", type=str, default=defaults.env_id)
     parser.add_argument("--num-episodes", type=int, default=defaults.num_episodes)
     parser.add_argument("--max-steps-per-episode", type=int, default=defaults.max_steps_per_episode)
     parser.add_argument("--batch-size", type=int, default=defaults.batch_size)
@@ -424,7 +525,7 @@ def build_arg_parser(defaults: TrainConfig) -> argparse.ArgumentParser:
 
 def config_from_args(args: argparse.Namespace, defaults: TrainConfig) -> TrainConfig:
     return TrainConfig(
-        env_id=defaults.env_id,
+        env_id=args.env_id,
         seed=args.seed,
         gamma=args.gamma,
         batch_size=args.batch_size,
